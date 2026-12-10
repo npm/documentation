@@ -19,16 +19,26 @@ Trusted publishing follows the OpenSSF [trusted publishers industry standard](ht
 
 ## How npm verifies an OIDC token
 
-npm runs these checks on every token. If a check fails, npm doesn't return an npm token.
+npm checks that a token is genuine, that it's valid now, and that it matches a trusted publisher of the package. If a check fails, npm doesn't return an npm token.
+
+### Issuer and signature checks
 
 1. npm reads the `iss` claim and looks for the issuer in its list of supported issuers. npm doesn't accept tokens from any other issuer.
-2. npm checks the `iat` claim. It must be no more than 5 minutes in the past, and no more than 1 minute in the future.
-3. npm gets the discovery document at `<issuer>/.well-known/openid-configuration`. Its `jwks_uri` must be the key URL that npm reviewed for your issuer.
-4. npm gets the key set from the `jwks_uri` and finds the key whose `kid` matches the token header.
-5. npm verifies the signature with that key. It accepts only the signing algorithms that npm reviewed for your issuer. It also checks the `aud` and `exp` claims, and the `nbf` claim if the token has one.
-6. npm refuses tokens from build types that your platform marks as untrusted, such as some pull request builds.
-7. npm compares the claims in the token with each trusted publisher of the package. Each saved value must match exactly, and npm doesn't support wildcards. If a claim holds a list, the list must contain the saved values.
-8. On the first publish, npm saves immutable IDs from the token, such as the repository ID. Every later token for that trusted publisher must carry the same IDs. If the first publish doesn't happen within 2 days of setup, the trusted publisher expires, and the maintainer must add it again.
+2. npm gets the discovery document at `<issuer>/.well-known/openid-configuration`. Its `jwks_uri` must be the key URL that npm reviewed for your issuer.
+3. npm gets the key set from the `jwks_uri` and finds the key whose `kid` matches the token header.
+4. npm verifies the signature with that key. It accepts only the signing algorithms that npm reviewed for your issuer. It also checks the `aud` claim.
+
+### Time checks
+
+- The token must have an `exp` claim, and the current time must be before it.
+- If the token has an `nbf` claim, the current time must be at or after it.
+- The `iat` claim must be no more than 5 minutes in the past, and no more than 1 minute in the future. So npm refuses a token more than 5 minutes after its `iat`, even if its `nbf` and `exp` allow it.
+
+### Trusted publisher checks
+
+1. npm refuses tokens from build types that your platform marks as untrusted, such as some pull request builds.
+2. npm compares the claims in the token with each trusted publisher of the package. Each saved value must match exactly, and npm doesn't support wildcards. If a claim holds a list, the list must contain the saved values.
+3. On the first publish, npm saves immutable IDs from the token, such as the repository ID. Every later token for that trusted publisher must carry the same IDs. If the first publish doesn't happen within 2 days of setup, the trusted publisher expires, and the maintainer must add it again.
 
 ## Requirements for CI/CD providers
 
