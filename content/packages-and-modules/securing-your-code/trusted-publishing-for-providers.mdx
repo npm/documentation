@@ -32,7 +32,7 @@ The npm registry checks that a token is genuine, that it's valid now, and that i
 
 - The token must have an `exp` claim, and the current time must be before it.
 - If the token has an `nbf` claim, the current time must be at or after it.
-- The `iat` claim must be no more than 5 minutes in the past, and no more than 1 minute in the future. So the npm registry refuses a token more than 5 minutes after its `iat`, even if its `nbf` and `exp` allow it.
+- The `iat` claim must be no more than 5 minutes in the past, and no more than 1 minute in the future. So the npm registry refuses a token more than 5 minutes after its `iat`, even if its `nbf` and `exp` allow it. This limit is specific to the npm registry. OpenID Connect allows it, but doesn't require it.
 
 ### Trusted publisher checks
 
@@ -77,7 +77,7 @@ Every token for the npm registry must have these fields:
 - `iat`: the time you sign the token. A backdated `iat` leaves the build less time, because the npm registry counts the 5 minutes from `iat`.
 - `exp`: the time the token expires. Keep token lifetimes short, such as 5 to 15 minutes.
 - `nbf`, if you set it: a few seconds before `iat`.
-- `jti`: a unique ID for the token.
+- `jti`: a unique ID for the token. The npm registry doesn't check it.
 - The claims in [Claims that identify the build](#claims-that-identify-the-build) and [Claims for builds that the npm registry must refuse](#claims-for-builds-that-the-npm-registry-must-refuse).
 
 Write `iat`, `nbf`, and `exp` as whole seconds since the Unix epoch. Keep your issuer's clock accurate. The npm registry compares `iat`, `nbf`, and `exp` with its own clock, and allows no clock skew for `nbf` or `exp`.
