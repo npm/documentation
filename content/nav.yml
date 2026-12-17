@@ -158,6 +158,8 @@
           url: /generating-provenance-statements
         - title: Trusted publishing with OIDC
           url: /trusted-publishers
+        - title: Trusted publishing for CI/CD providers
+          url: /trusted-publishing-for-providers
         - title: Staged publishing
           url: /staged-publishing
         - title: About ECDSA registry signatures

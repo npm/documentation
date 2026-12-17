@@ -1,0 +1,199 @@
+---
+title: Trusted publishing for CI/CD providers
+---
+
+Trusted publishing lets maintainers publish npm packages from your platform without long-lived npm tokens. A platform can be a CI/CD system, or a release system that publishes with workload identity. Your platform must issue OpenID Connect (OIDC) ID tokens that the npm registry can verify. npm must also add your platform before maintainers can use it.
+
+To publish your own package with trusted publishing, see [Trusted publishing for npm packages](./trusted-publishers).
+
+## How trusted publishing works
+
+Trusted publishing follows the OpenSSF [trusted publishers industry standard](https://repos.openssf.org/trusted-publishers-for-all-package-repositories). A build on your platform gets a short-lived OIDC ID token from your platform. The npm registry exchanges that token for a short-lived npm token for one package.
+
+1. A package maintainer adds a trusted publisher on npmjs.com. The trusted publisher specifies your platform and the build on it that can publish, such as an organization, a project, and a pipeline.
+2. The build requests an OIDC ID token from your platform, with the audience `npm:registry.npmjs.org`.
+3. The npm CLI sends the token to the [token exchange endpoint](https://api-docs.npmjs.com/#tag/OIDC/operation/exchangeOidcToken) for the package.
+4. The npm registry verifies the token, as described in the next section.
+5. If the token matches a trusted publisher of the package, the npm registry returns a short-lived npm token. It works only for that package.
+6. The npm CLI uses the npm token for the actions that the maintainer allows, such as staging a version or publishing it.
+
+## How the npm registry verifies an OIDC token
+
+The npm registry checks that a token is genuine, that it's valid now, and that it matches a trusted publisher of the package. If a check fails, it doesn't return an npm token. [Token requirements](#token-requirements) lists the fields that every token must have.
+
+### Issuer and signature checks
+
+1. The npm registry reads the `iss` claim and looks for the issuer in its list of supported issuers. It doesn't accept tokens from any other issuer.
+2. The npm registry gets the discovery document at `<issuer>/.well-known/openid-configuration`. Its `jwks_uri` must be the key URL that npm reviewed for your issuer.
+3. The npm registry gets the key set from the `jwks_uri` and finds the key whose `kid` matches the token header.
+4. The npm registry verifies the signature with that key. It accepts only the signing algorithms that npm reviewed for your issuer. It also checks the `aud` claim.
+
+### Time checks
+
+- The token must have an `exp` claim, and the current time must be before it.
+- If the token has an `nbf` claim, the current time must be at or after it.
+- The `iat` claim must be no more than 5 minutes in the past, and no more than 1 minute in the future. So the npm registry refuses a token more than 5 minutes after its `iat`, even if its `nbf` and `exp` allow it. This limit is specific to the npm registry. OpenID Connect allows it, but doesn't require it.
+
+### Trusted publisher checks
+
+1. The npm registry refuses tokens from builds that can run code that no maintainer reviewed, such as some pull request builds. Your platform marks these builds with claims, as [Claims for builds that the npm registry must refuse](#claims-for-builds-that-the-npm-registry-must-refuse) describes.
+2. The npm registry compares the claims in the token with each trusted publisher of the package. Each saved value must match exactly, with no wildcards. If a claim holds a list, the list must contain the saved values.
+3. On the first publish, the npm registry saves immutable IDs from the token, such as the repository ID. Every later token for that trusted publisher must carry the same IDs. If the first publish doesn't happen within 2 days of setup, the trusted publisher expires, and the maintainer must add it again.
+
+## Requirements for CI/CD providers
+
+npm can support a platform that meets the requirements on this page. They build on the OpenSSF standard and on [PyPI's requirements](https://docs.pypi.org/trusted-publishers/internals/#how-do-i-become-a-trusted-publishing-provider).
+
+### OIDC issuer
+
+- Run an OIDC identity provider at an `https` issuer URL that you control. Customers must not be able to sign tokens, or set or change the issuer.
+- Use an issuer that signs only build tokens. A shared identity service can sign other tokens too, such as sign-in tokens. If one signs your build tokens, explain how the npm registry can tell them apart.
+- Use one issuer for all customers, or one issuer for each customer on one host that you control. An issuer for each customer must contain the customer's immutable ID in its path, and the token must carry the same ID in a claim. For example, an issuer can have the form `https://oidc.example.com/org/<organization-id>`. If your issuers put the ID in the host name instead, tell npm in your request. npm needs extra work to support that.
+- Serve an [OpenID Connect discovery](https://openid.net/specs/openid-connect-discovery-1_0.html) document at `<issuer>/.well-known/openid-configuration`. List your claims in its `claims_supported` field.
+- Serve the key set at a `jwks_uri` on the same host as the issuer, over `https`.
+- The discovery document and the key set must be reachable from the npm registry over the public internet, with no sign-in or other authorization. If the npm registry can't reach them, publishes from your platform fail.
+
+### Signing keys
+
+- Sign tokens with an asymmetric algorithm that is considered secure. npm reviews your algorithm when it reviews your request.
+- Give every key in the key set a `kid` and an `alg`.
+- Keep your private keys where only your platform can use them. Put only public keys in the key set.
+- For a planned rotation, add the new key to the key set at least 5 minutes before you sign with it. The npm registry can cache the key set for that long. Keep the old key in the key set until every token that it signed expires.
+- If you think a key leaked, stop signing with it and remove it from the key set right away.
+
+### Token requests
+
+- Make tokens available to all your customers, not only to some accounts.
+- Let a build request a token with `aud` set to `npm:registry.npmjs.org`.
+- Let a build get a new token at any time while it runs. The npm registry refuses tokens that are more than 5 minutes old, so a token from the start of a long build can fail.
+
+### Token requirements
+
+Every token for the npm registry must have these fields:
+
+- In the header, the `kid` of the key that signed the token.
+- `iss`: your issuer URL.
+- `aud`: `npm:registry.npmjs.org`, and no other audience.
+- `iat`: the time you sign the token. A backdated `iat` leaves the build less time, because the npm registry counts the 5 minutes from `iat`.
+- `exp`: the time the token expires. Keep token lifetimes short, such as 5 to 15 minutes.
+- `nbf`, if you set it: a few seconds before `iat`.
+- `jti`: a unique ID for the token. The npm registry doesn't check it.
+- The claims in [Claims that identify the build](#claims-that-identify-the-build) and [Claims for builds that the npm registry must refuse](#claims-for-builds-that-the-npm-registry-must-refuse).
+
+Write `iat`, `nbf`, and `exp` as whole seconds since the Unix epoch. Keep your issuer's clock accurate. The npm registry compares `iat`, `nbf`, and `exp` with its own clock, and allows no clock skew for `nbf` or `exp`.
+
+### Claims that identify the build
+
+The npm registry compares the claims with the trusted publisher that a maintainer saved. So the claims must show exactly which build requested the token. Your platform must set the value of every claim from its own records. A build can choose the audience and the token lifetime, and can ask for optional claims. It must not be able to set the value of any other claim.
+
+Include claims for:
+
+- The owner, such as an organization or an account.
+- The project or repository.
+- The pipeline or workflow definition that publishes.
+- The environment, if your platform has deployment environments.
+- The branch or tag, such as `refs/heads/main`.
+- The source repository URL and the commit, if the build checks out code.
+- The type of runner: a runner that you host, or a self-hosted runner.
+
+You can choose the names of these claims. Use the standard names for standard claims, such as `iss`, `aud`, `iat`, `exp`, `nbf`, `jti`, and `sub`.
+
+For the owner and the project, include an immutable ID as well as the name. Do the same for the pipeline, if your pipelines have IDs. An immutable ID never changes, and nobody else can get it after a delete. Names can change, and someone else can take a freed name, so the npm registry also saves the IDs on the first publish.
+
+The owner ID must be unique across your platform. Project and pipeline IDs only need to be unique within one owner, because the npm registry checks the owner ID too.
+
+Maintainers can enter names that they know, or IDs that they copy from your platform. Either way, every token must carry the IDs.
+
+Put each fact in its own claim. Put each ID in a top-level claim, as a string. The npm registry doesn't rely on the `sub` claim alone.
+
+For example, a maintainer enters an organization, a project, and the file that defines the publishing pipeline. The npm registry compares each value with its claim in the token. On the first publish, it also saves the organization ID and the project ID from the token.
+
+### Claims for builds that the npm registry must refuse
+
+Some builds can run code that no maintainer reviewed. The npm registry must be able to find these builds and refuse their tokens. If your platform has any of these builds, mark them with a claim:
+
+- A build of a pull request or merge request, and a build of a change from a fork.
+- A build of changes that nobody committed, such as an uploaded patch.
+- A debug session or rerun that gives someone shell access to the build.
+- A build that someone outside the project can start, for example with a comment.
+
+Put these claims in every token. Use `false` for a yes-or-no claim when it doesn't apply. If you use an event or trigger claim instead, document every value that it can have. A missing claim must not look like a safe build.
+
+### npm CLI support
+
+The npm CLI requests the token and sends it to the npm registry. npm adds each new platform to the npm CLI, which needs:
+
+- An environment variable that your platform sets in every build, so that the CLI can detect your platform. The CLI uses the [ci-info](https://www.npmjs.com/package/ci-info) package for this.
+- A way to get a new token right before it publishes. The best way is a token request URL and a credential in environment variables, so that the CLI can request the token itself.
+
+If your platform can't do that, a build step can set the `NPM_ID_TOKEN` environment variable right before `npm publish`. The CLI reads `NPM_ID_TOKEN` only on platforms that it detects.
+
+Users need a version of the npm CLI that supports your platform. Builds with an older version can call the [token exchange endpoint](https://api-docs.npmjs.com/#tag/OIDC/operation/exchangeOidcToken) directly.
+
+## Provenance
+
+Trusted publishing doesn't require [provenance](./generating-provenance-statements). The npm CLI generates provenance only for some of the supported platforms, and the provenance page lists them. Provenance on your platform also needs support in Sigstore and in the npm CLI. The build requests a second token with the audience `sigstore`. Sigstore's certificate authority, Fulcio, checks that token and certifies the key that signs the provenance. For details, see [Fulcio's requirements for CI/CD workload identities](https://github.com/sigstore/fulcio/blob/main/docs/oid-info.md#requirements-to-support-signing-with-cicd-workload-identities).
+
+## Limitations
+
+npm doesn't support these yet:
+
+- Issuers that each customer runs on its own server. Such a server can sign any claim, so the npm registry can't tell its tokens from forged tokens. A license ID in the token, or keys hosted somewhere else, doesn't change that. The npm registry also doesn't get keys from servers that customers run.
+- Builds on self-hosted runners. Trusted publishing supports only runners that the platform hosts.
+
+If your platform needs either of these, contact npm before you start. Support for them would need its own design and security review.
+
+## How to request support for your platform
+
+If your platform doesn't issue OIDC tokens yet, you can contact npm early with your design. npm needs a working issuer and a token from a real build to finish its review.
+
+### What to send
+
+Send npm these details:
+
+- Your platform's name, a contact for this work, and a security contact.
+- Your issuer URL and your discovery document URL.
+- Your docs for OIDC tokens, with every claim, its format, and when it can be missing.
+- A map of the fields that a maintainer would enter on npmjs.com. For each field, give a label, an example value, the claim that carries it, and where maintainers can find it on your platform.
+- An example token from a real build in a test project, with `aud` set to `npm:registry.npmjs.org`. Send its decoded header and payload, and only after it expires. Remove personal and customer data, but keep each claim's name and the type of its value.
+- How a build requests a token, and how long a token lives by default and at most.
+- Any permission or optional claim that a build must ask for when it requests a token.
+- The environment variables that your platform sets in a build to show where it runs and to request a token. Send their names, never their values.
+- Which customers, plans, and types of build can get tokens today, and what they must enable or install first.
+- For each ID claim, when it can change and if a deleted ID can go to someone else. Also say if the ID is unique across your platform, or only within one owner.
+- The claims that mark the builds in [Claims for builds that the npm registry must refuse](#claims-for-builds-that-the-npm-registry-must-refuse), and how your platform decides their values.
+- The signing algorithms that your issuer uses. Say if customers can choose one, or if your keys don't list an `alg`.
+- Who holds your signing keys, how you rotate them, and what you do if a key leaks.
+- The types of runner that builds can use, and the claim that shows the type.
+- About how many of your customers publish npm packages, and how often they publish, if you know.
+- A link to your status page, and any uptime target for your OIDC service.
+- A way for npm engineers to run builds on your platform, such as a trial link or an invitation.
+
+To send them, contact [npm support](https://www.npmjs.com/support). Never send passwords, private keys, or signed tokens.
+
+### How npm reviews a request
+
+1. npm checks your docs and the example token against this page. npm may ask questions, or ask you to change your tokens.
+2. npm runs a design review and a security review.
+3. If npm approves your request, npm adds your platform to the npm registry, npmjs.com, and the npm CLI. npm also writes the setup docs.
+4. npm works with you to test publishing from real builds on your platform.
+5. When support is ready, npm adds your platform to the [supported CI/CD providers](/trusted-publishers#supported-cicd-providers).
+
+<Note>
+
+**Note:** npm decides which platforms to support. npm looks at security, at how many npm users would use your platform, and at how reliable your OIDC service is. npm can decline or pause a request.
+
+</Note>
+
+## After npm adds your platform
+
+- Tell npm before you change your issuer, your `jwks_uri`, your signing algorithm, or a claim that the npm registry uses. Such a change can stop all publishes from your platform.
+- If you think a signing key leaked, tell npm right away. Use [Report a security issue or abuse](https://www.npmjs.com/support?inquire=security) on the npm support page.
+
+## Learn more
+
+- [Trusted publishing for npm packages](./trusted-publishers)
+- [About npm provenance](./generating-provenance-statements)
+- [OpenSSF Trusted Publishers specification](https://repos.openssf.org/trusted-publishers-for-all-package-repositories)
+- [OpenID Connect Discovery 1.0](https://openid.net/specs/openid-connect-discovery-1_0.html)
+- [API documentation for exchanging an OIDC ID token for an npm token](https://api-docs.npmjs.com/#tag/OIDC/operation/exchangeOidcToken)
